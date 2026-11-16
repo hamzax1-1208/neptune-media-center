@@ -1,0 +1,23 @@
+# Build artifacts
+*.o
+*.a
+*.elf
+*.prx
+*.sfo
+PARAM.SFO
+kiyomi.elf
+kiyomi_strip.elf
+
+# The packed binary is attached to GitHub Releases, not committed
+EBOOT.PBP
+
+# Private assistant memory (email, personal notes) — never publish
+.claude/
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Debug breadcrumb the app writes to the card (never in-repo, listed for clarity)
+kiyomi_vlog.txt

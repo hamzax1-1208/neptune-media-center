@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 480" width="1280" height="480" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+  <defs>
+    <radialGradient id="bg" cx="0.30" cy="0.40" r="0.95">
+      <stop offset="0" stop-color="#18477e"/>
+      <stop offset="0.55" stop-color="#0c2954"/>
+      <stop offset="1" stop-color="#050f1f"/>
+    </radialGradient>
+    <pattern id="grid" width="46" height="46" patternUnits="userSpaceOnUse">
+      <path d="M46 0 H0 V46" fill="none" stroke="#6fa8e6" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="orbGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3f8fe0" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#3f8fe0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="orbBase" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#5cb2f6"/>
+      <stop offset="0.5" stop-color="#2172cf"/>
+      <stop offset="1" stop-color="#0a3079"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="spec" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pane" cx="0.5" cy="0.4" r="0.7">
+      <stop offset="0" stop-color="#eaf6ff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7ec0ff" stop-opacity="0.12"/>
+    </radialGradient>
+    <linearGradient id="txt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#b9d8fb"/>
+    </linearGradient>
+    <clipPath id="orbclip"><rect x="110" y="120" width="240" height="240" rx="56"/></clipPath>
+  </defs>
+
+  <rect width="1280" height="480" fill="url(#bg)"/>
+  <rect width="1280" height="480" fill="url(#grid)"/>
+
+  <!-- ===== glossy glass tile ===== -->
+  <circle cx="230" cy="242" r="205" fill="url(#orbGlow)"/>
+  <ellipse cx="230" cy="384" rx="150" ry="26" fill="#03080f" opacity="0.45"/>
+  <rect x="110" y="120" width="240" height="240" rx="56" fill="url(#orbBase)"/>
+
+  <g clip-path="url(#orbclip)">
+    <ellipse cx="230" cy="372" rx="120" ry="40" fill="#9fd3ff" opacity="0.18"/>
+
+    <!-- window mark: glowing four-pane window (Windows heritage, original) -->
+    <rect x="184" y="194" width="92" height="92" rx="10" fill="url(#pane)"/>
+    <g stroke="#bfe4ff" stroke-opacity="0.4" stroke-width="23" stroke-linecap="round" fill="none">
+      <rect x="178" y="188" width="104" height="104" rx="18"/>
+      <path d="M230 192 V288 M182 240 H278"/>
+    </g>
+    <g stroke="#ffffff" stroke-width="12" stroke-linecap="round" fill="none">
+      <rect x="178" y="188" width="104" height="104" rx="18"/>
+      <path d="M230 192 V288 M182 240 H278"/>
+    </g>
+    <ellipse cx="205" cy="214" rx="18" ry="11" fill="#ffffff" opacity="0.5"/>
+
+    <!-- top gloss sheen -->
+    <path d="M110 176 Q110 120 166 120 H294 Q350 120 350 176 V206 Q230 268 110 206 Z" fill="url(#sheen)"/>
+    <ellipse cx="172" cy="168" rx="46" ry="26" fill="url(#spec)"/>
+  </g>
+  <path d="M110 176 Q110 120 166 120 H294 Q350 120 350 176" fill="none" stroke="#ffffff" stroke-opacity="0.5" stroke-width="2"/>
+  <rect x="110" y="120" width="240" height="240" rx="56" fill="none" stroke="#0a2b57" stroke-opacity="0.55" stroke-width="2"/>
+
+  <!-- ===== wordmark ===== -->
+  <text x="410" y="228" font-size="118" font-weight="800" letter-spacing="-1" fill="url(#txt)">Neptune</text>
+  <text x="414" y="286" font-size="35" font-weight="600" fill="#8fd0ff" letter-spacing="17">MEDIA CENTER</text>
+  <text x="416" y="332" font-size="20" font-weight="600" fill="#6f9dcb" letter-spacing="2" font-family="'Consolas','SF Mono',Menlo,monospace">portable media center · for the PSP · v0.98</text>
+</svg>

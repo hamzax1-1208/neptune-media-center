@@ -1,0 +1,7 @@
+# The build runs inside the pspdev Docker image (Linux). A Windows checkout with
+# core.autocrlf=true would hand bash a CRLF script and make a CRLF Makefile, so pin these to LF.
+*.sh      text eol=lf
+Makefile  text eol=lf
+
+*.png     binary
+*.PNG     binary

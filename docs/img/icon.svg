@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 288 160" width="288" height="160" font-family="'Segoe UI', Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#123a72"/>
+      <stop offset="1" stop-color="#0a2144"/>
+    </linearGradient>
+    <radialGradient id="orbGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3f8fe0" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#3f8fe0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="orbBase" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#5cb2f6"/>
+      <stop offset="0.5" stop-color="#2172cf"/>
+      <stop offset="1" stop-color="#0a3079"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="pane" cx="0.5" cy="0.4" r="0.7">
+      <stop offset="0" stop-color="#eaf6ff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7ec0ff" stop-opacity="0.12"/>
+    </radialGradient>
+    <clipPath id="oc"><rect x="18" y="30" width="100" height="100" rx="28"/></clipPath>
+  </defs>
+
+  <rect x="2" y="2" width="284" height="156" rx="30" fill="url(#bg2)" stroke="#3f7fce" stroke-opacity="0.35" stroke-width="2"/>
+  <circle cx="68" cy="80" r="78" fill="url(#orbGlow)"/>
+  <rect x="18" y="30" width="100" height="100" rx="28" fill="url(#orbBase)" stroke="#0a2b57" stroke-opacity="0.5" stroke-width="2"/>
+
+  <g clip-path="url(#oc)">
+    <rect x="48" y="60" width="40" height="40" rx="6" fill="url(#pane)"/>
+    <g stroke="#bfe4ff" stroke-opacity="0.4" stroke-width="10" stroke-linecap="round" fill="none">
+      <rect x="45" y="57" width="46" height="46" rx="9"/><path d="M68 60 V100 M48 80 H88"/>
+    </g>
+    <g stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" fill="none">
+      <rect x="45" y="57" width="46" height="46" rx="9"/><path d="M68 60 V100 M48 80 H88"/>
+    </g>
+    <path d="M18 62 Q18 30 46 30 H90 Q118 30 118 62 V80 Q68 104 18 80 Z" fill="url(#sheen)"/>
+  </g>
+
+  <text x="130" y="84" font-size="38" font-weight="800" fill="#ffffff">Neptune</text>
+  <text x="132" y="110" font-size="12.5" font-weight="700" fill="#8fd0ff" letter-spacing="4.5">MEDIA CENTER</text>
+</svg>
