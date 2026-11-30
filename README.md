@@ -16,9 +16,26 @@ product. It's named after Microsoft's **Windows Neptune** codename (a cancelled 
 not the anime character with the mirror. I will not be elaborating.
 
 > **Status: v1.85.** The player underneath is the one that runs flawlessly on a **PSP-3000**.
-> What 1.85 adds on top — the colours measured from a real Portable Media Center, and subtitles —
-> has so far been checked in an emulator, not on the handheld. Whether any of it runs on a
-> PSP-1000 or a Go is still a matter of faith and pending shipping confirmation.
+> Much of what 1.85 adds on top (crossfade, the visualizations, the slide show, the PMC screens)
+> has so far been checked in an emulator and on a PC test bench, not on the handheld. Whether any
+> of it runs on a PSP-1000 or a Go is still a matter of faith and pending shipping confirmation.
+
+## 1.85 vs 0.99
+
+1.85 is the biggest update Neptune has had: the code grew from about 8,400 to 14,100 lines (+68%), 41 files changed.
+
+| | 0.99 | 1.85 |
+|---|---|---|
+| Look | PMC-style colours, Neptune's own layout | Portable Media Center's own layout, reflowed for 16:9; optional theme pack with PMC's real pictures, fonts and sounds |
+| Now Playing | one screen, 128×128 cover or spectrum | five PMC views plus a full-screen visualizer; 272×272 cover, background tinted from it |
+| Visualizations | one spectrum | Windows Media Player 8's seven collections, 75 presets |
+| Music | songs / albums / artists / new, queue | adds genres, playlists (`.m3u`/`.m3u8`), the Portable Playlist, crossfade, a queue that keeps going on every screen |
+| Equalizer | 3 presets | 10 presets (PMC's acoustic, classical, electronic, hip hop, jazz, pop, rock) |
+| Video | play, seek, scan, scenes, chapters, resume | adds subtitles (`.srt`, `.ass`, `.ssa`, `.sub`), audio-track choice, volume up to 200%, PMC's info bar |
+| TV | — | My TV (`ms0:/TV`), browsed by series |
+| Pictures | a 176-cell mosaic viewer | full resolution, info band, slide show (shuffle, 3–30 s, show music) |
+| Settings | 7 | 13, adding Theme, Backlight, Auto power off, About Contents, Layout, Visualization |
+| Fixes | | one O press no longer backs out two screens |
 
 ---
 
