@@ -12,7 +12,7 @@
 #define IDX_PATH IDX_DIR "/tags.idx"
 
 #define IDX_MAGIC 0x4F59494Bu   /* "KIYO" */
-#define IDX_VER   1u
+#define IDX_VER   2u   /* 2: KiTags gained genre */
 
 typedef struct {
     char           path[KI_PATH_MAX];

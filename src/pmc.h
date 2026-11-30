@@ -14,13 +14,28 @@
 
 /* ---- Palette (ABGR: 0xAABBGGRR) -------------------------------------------------------------
  *
- * Photographs of a compressed video, shot off a PSP screen. They carry layout and idiom
- * faithfully; they do not carry pixels. Treat every value here as a starting point.
+ * Since 1.85 the values marked MEASURED are read out of real Portable Media Center firmware
+ * (Samsung YH-999, the 2004 release): either sampled from the theme's own bitmaps or taken from
+ * its colour table. The photographs carried layout and idiom; these carry the pixels. Values not
+ * marked MEASURED are still this project's own choices.
  */
 
-/* Vertical gradient, light at top -> deep at bottom. */
-#define PMC_BG_TOP   0xFFF0C896   /* rgb(150,200,240) */
-#define PMC_BG_BOT   0xFF963C14   /* rgb( 20, 60,150) */
+/* MEASURED: the theme's 320x240 background bitmap. It is a DIAGONAL gradient, lightest at the
+ * top-left and deepest at the bottom-right, not the top-to-bottom one the photos suggested. These
+ * are its four corner pixels; pmc_bg() below draws it. */
+#define PMC_BG_TL    0xFFDE9C4A   /* #4A9CDE */
+#define PMC_BG_TR    0xFFA46229   /* #2962A4 */
+#define PMC_BG_BL    0xFFC57B31   /* #317BC5 */
+#define PMC_BG_BR    0xFF9C5220   /* #20529C */
+/* When the PMC theme pack is on, the frame already started from the theme's real background
+ * (ui_begin copied it in), so the gradient that approximates it is skipped. */
+#define pmc_bg()     do { if (!ui_backdrop_on()) \
+                         ui_gradient4(PMC_BG_TL, PMC_BG_TR, PMC_BG_BL, PMC_BG_BR); } while (0)
+
+/* MEASURED: the same bitmap's top-row and bottom-row averages, for the places that want one
+ * representative light or deep background colour (clears, fades). */
+#define PMC_BG_TOP   0xFFCD873C   /* #3C87CD */
+#define PMC_BG_BOT   0xFFA55D26   /* #265DA5 */
 
 /* Now Playing is "noticeably lighter and greyer" than the browse screens — in PMC it takes its
  * cast from the album art. We have no art yet, so it is simply desaturated toward grey rather
@@ -31,31 +46,45 @@
 
 /* The inversion that makes PMC look like PMC: dark blue titles ON light blue, white bold body.
  * Most UIs do the opposite. Worth keeping. */
-#define PMC_TITLE    0xFF602810   /* rgb( 16, 40, 96) dark blue */
+/* MEASURED value, inferred role: #214C86 is the theme colour table's dark blue (it fills six of
+ * the 41 entries). That it is the title colour is read off the photos, not off the shell code. */
+#define PMC_TITLE    0xFF864C21   /* #214C86 dark blue */
 
 /* The pivot strip sits on a band lighter than the body beneath it — visible in every browse
- * photo, and what stops the pivot from floating over the rows. */
-#define PMC_PIVOT_BAND 0xFFF8D8A8   /* rgb(168,216,248) */
+ * photo, and what stops the pivot from floating over the rows.
+ * MEASURED: the theme's 320x80 header band bitmap, a LEFT-to-RIGHT gradient. PMC_PIVOT_BAND is
+ * its average, for anything that needs the band as a single colour. */
+#define PMC_BAND_L   0xFFF6DEB4   /* #B4DEF6 */
+#define PMC_BAND_R   0xFFE6B473   /* #73B4E6 */
+#define PMC_PIVOT_BAND 0xFFEDC799 /* #99C7ED */
+#define pmc_band(h)  ui_rect_grad4(0, 0, 480, (h), PMC_BAND_L, PMC_BAND_R, PMC_BAND_L, PMC_BAND_R)
 #define PMC_BODY     0xFFFFFFFF   /* white, the title line of a row */
-#define PMC_SUB      0xFFF0D7BE   /* rgb(190,215,240) the second line: artist / date / folder */
+/* MEASURED value, inferred role: #C8E3FC is the colour table's pale blue. */
+#define PMC_SUB      0xFFFCE3C8   /* #C8E3FC the second line: artist / date / folder */
 
 /* Selected: a flat green bar. Full-width in lists; tight around the text on the start screen.
  * The reference says the title goes *white* on the gel, so that is what happens — my instinct
  * says white-on-green is weak contrast, but the reference is an observation and the instinct is
  * a guess, and tonight has been very clear about which of those to trust. Correct it against
- * the photo, not against the instinct. */
-#define PMC_GEL      0xFF32C88C   /* rgb(140,200, 50) */
+ * the photo, not against the instinct.
+ *
+ * MEASURED: the theme's 265x19 selection bar bitmap is a flat #22A73E — a deeper, bluer green
+ * than the yellow-green the photos led to. White on it reads well, so the instinct was wrong. */
+#define PMC_GEL      0xFF3EA722   /* #22A73E */
 
 /* The visualiser. Bars grade from the gel green at the base to a paler tint at the tip, with a
- * near-white marker riding the peak — a flat bar is most of why a spectrum looks cheap. */
-#define PMC_VIZ_LO   0xFF32C88C   /* rgb(140,200, 50) — the gel, at the base */
-#define PMC_VIZ_HI   0xFF78F0C8   /* rgb(200,240,120) — paler, at the tip */
-#define PMC_VIZ_PK   0xFFC8FFE6   /* rgb(230,255,200) — the peak marker */
+ * near-white marker riding the peak — a flat bar is most of why a spectrum looks cheap. PMC had
+ * no such screen: the base is the measured gel, the two tints are this project's own. */
+#define PMC_VIZ_LO   0xFF3EA722   /* #22A73E — the gel, at the base */
+#define PMC_VIZ_HI   0xFF9AE08C   /* #8CE09A — paler, at the tip */
+#define PMC_VIZ_PK   0xFFDCFFD6   /* #D6FFDC — the peak marker */
 
 /* Watermark, rotated 90 degrees down an edge. Faint white on browse screens; on the start
- * screen it is "start" down the LEFT in a blue slightly darker than the background. */
+ * screen it is "start" down the LEFT in a blue slightly darker than the background.
+ * MEASURED value, inferred role: #2B65A7 is the colour table's blue just below the background's
+ * average (#3172B8), which is what "slightly darker than the background" describes. */
 #define PMC_WM       0x50FFFFFF
-#define PMC_WM_START 0xC08C4619   /* rgb( 25, 70,140) */
+#define PMC_WM_START 0xFFA7652B   /* #2B65A7 */
 
 /* ---- Type ---------------------------------------------------------------------------------
  * Sizes are unmeasurable from the photos. These are chosen to fit 480x272 and to be legible on

@@ -368,6 +368,30 @@ static int parse_trak(int fd, long long s, long long e, Mp4 *m)
     if (!is_video && !is_audio) return 1;      /* text/timed-metadata tracks: not ours */
 
     Mp4Track *t = is_video ? &m->vtrk : &m->atrk;
+    if (is_audio)
+    {
+        /* Count it and keep its language (mdhd, version 0: a packed ISO 639-2 code at byte 20,
+         * three 5-bit letters offset from 0x60). Load it only if it is the one asked for. */
+        int k = m->audio_count++;
+        long long ms_, me_;
+        if (k < 8 && find_child(fd, mdia_s, mdia_e, FOURCC('m','d','h','d'), &ms_, &me_))
+        {
+            unsigned char lb[24];
+            sceIoLseek(fd, ms_, PSP_SEEK_SET);
+            if (sceIoRead(fd, lb, 24) == 24 && lb[0] == 0)
+            {
+                unsigned code = ((unsigned)lb[20] << 8) | lb[21];
+                char *L = m->alang[k];
+                L[0] = (char)(((code >> 10) & 31) + 0x60);
+                L[1] = (char)(((code >> 5) & 31) + 0x60);
+                L[2] = (char)((code & 31) + 0x60);
+                L[3] = 0;
+                if (code == 0 || !strcmp(L, "und")) L[0] = 0;
+            }
+        }
+        if (k != m->want_audio) return 1;
+        m->audio_index = k;
+    }
     if (t->present) return 1;                  /* first of each kind wins */
     t->present = 1;
     t->handler = handler;
@@ -466,9 +490,12 @@ static void parse_chpl(int fd, long long moov_s, long long moov_e, Mp4 *m)
 
 /* ---- open ---------------------------------------------------------------------------------- */
 
-int ki_mp4_open(const char *path, Mp4 *m)
+int ki_mp4_open(const char *path, Mp4 *m) { return ki_mp4_open_audio(path, m, 0); }
+
+int ki_mp4_open_audio(const char *path, Mp4 *m, int audio_index)
 {
     memset(m, 0, sizeof(*m));
+    m->want_audio = audio_index < 0 ? 0 : audio_index;
     g_err[0] = 0;
 
     int fd = sceIoOpen(path, PSP_O_RDONLY, 0);
@@ -528,6 +555,14 @@ int ki_mp4_open(const char *path, Mp4 *m)
     sceIoClose(fd);
 
     if (!m->has_video && !m->has_audio) { ki_mp4_close(m); fail("no a/v tracks"); return 0; }
+
+    /* Asked for a track this file does not have (the choice carries over from the last file):
+     * open it again with the first. */
+    if (!m->has_audio && m->audio_count > 0 && m->want_audio > 0)
+    {
+        ki_mp4_close(m);
+        return ki_mp4_open_audio(path, m, 0);
+    }
     m->ok = 1;
     return 1;
 }

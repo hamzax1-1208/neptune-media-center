@@ -77,6 +77,13 @@ typedef struct {
 
     Mp4Track vtrk, atrk;
 
+    /* Audio tracks (since 1.85). Every 'soun' track is counted and its language kept; only the
+     * one at index want_audio is loaded into atrk (the first, if that index does not exist). */
+    int  want_audio;
+    int  audio_count;
+    int  audio_index;                        /* which one atrk is */
+    char alang[8][4];                        /* ISO 639-2, e.g. "jpn", "eng"; "" if unset */
+
     Mp4Chapter chapters[MP4_MAX_CHAPTERS];   /* from a Nero chpl box; empty when the file has none */
     int        chapter_n;
 
@@ -91,6 +98,8 @@ typedef struct {
 /* Parses `path` into `m`. Returns 1 on success, 0 on failure (ki_mp4_error says why). Allocates
  * the sample tables — ki_mp4_close frees them. */
 int  ki_mp4_open(const char *path, Mp4 *m);
+/* The same, loading audio track `audio_index` (0-based) instead of the first. */
+int  ki_mp4_open_audio(const char *path, Mp4 *m, int audio_index);
 void ki_mp4_close(Mp4 *m);
 
 int  ki_mp4_sample_count(const Mp4Track *t);

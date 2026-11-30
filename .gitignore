@@ -10,6 +10,7 @@ kiyomi_strip.elf
 
 # The packed binary is attached to GitHub Releases, not committed
 EBOOT.PBP
+EBOOT_DIRECT_TEST.PBP
 
 # Private assistant memory (email, personal notes) — never publish
 .claude/

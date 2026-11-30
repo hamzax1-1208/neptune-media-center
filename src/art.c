@@ -2,6 +2,7 @@
 #include <pspgu.h>
 #include <pspiofilemgr.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <string.h>
 #include <setjmp.h>
@@ -33,6 +34,11 @@
  * the writeback below is what the GE actually reads, and a sub-line-aligned base makes the flush
  * unreliable. 128x128x4 = 64KB. */
 static unsigned int __attribute__((aligned(64))) g_tex[ART_TEX * ART_TEX];
+
+/* The same cover at ART_HI x ART_HI for the large PMC views (Big Album fills 272 lines). Kept
+ * beside the 128 copy rather than replacing it: the mosaic draw is one sprite per texel, and 272^2
+ * of those would not fit a frame's display list. This one is painted by the CPU instead. */
+static unsigned int __attribute__((aligned(64))) g_tex_hi[ART_HI * ART_HI];
 
 static int  g_have;
 static char g_loaded[512];   /* the path currently in the texture, so a repeat call is a no-op */
@@ -89,9 +95,101 @@ static void downsample_to(const unsigned char *src, int sw, int sh,
     }
 }
 
+/* Bilinear resample of RGBA bytes into ABGR cells, for covers smaller than the target (the box
+ * filter above only averages, so on enlargement it would fall back to blocky point sampling). */
+static void upsample_to(const unsigned char *src, int sw, int sh, unsigned int *dst, int dw, int dh)
+{
+    for (int ty = 0; ty < dh; ty++)
+    {
+        int fy = (int)(((long long)ty * 2 + 1) * sh * 128 / (2 * dh)) - 64;   /* 1/128 px */
+        if (fy < 0) fy = 0;
+        int y0 = fy >> 7, wy = fy & 127, y1 = y0 + 1 < sh ? y0 + 1 : y0;
+        for (int tx = 0; tx < dw; tx++)
+        {
+            int fx = (int)(((long long)tx * 2 + 1) * sw * 128 / (2 * dw)) - 64;
+            if (fx < 0) fx = 0;
+            int x0 = fx >> 7, wx = fx & 127, x1 = x0 + 1 < sw ? x0 + 1 : x0;
+            const unsigned char *a = src + ((long)y0 * sw + x0) * 4, *b = src + ((long)y0 * sw + x1) * 4;
+            const unsigned char *c = src + ((long)y1 * sw + x0) * 4, *d = src + ((long)y1 * sw + x1) * 4;
+            unsigned int px = 0xFF000000u;
+            for (int k = 0; k < 3; k++)
+            {
+                int top = a[k] * (128 - wx) + b[k] * wx, bot = c[k] * (128 - wx) + d[k] * wx;
+                int v = (top * (128 - wy) + bot * wy + 8192) >> 14;
+                px |= (unsigned int)v << (8 * k);
+            }
+            dst[ty * dw + tx] = px;
+        }
+    }
+}
+
 static void downsample(const unsigned char *src, int w, int h)
 {
     downsample_to(src, w, h, g_tex, ART_TEX, ART_TEX);
+    if (w >= ART_HI && h >= ART_HI) downsample_to(src, w, h, g_tex_hi, ART_HI, ART_HI);
+    else                            upsample_to(src, w, h, g_tex_hi, ART_HI, ART_HI);
+}
+
+const unsigned int *ki_art_hi(void) { return g_have ? g_tex_hi : NULL; }
+
+/* Scales `src` (sw x sh ABGR) into dst at (x, y), dw x dh, clipped to the 480x272 frame and to
+ * columns [cx0, cx1). Box average when shrinking, bilinear when enlarging. */
+void ki_img_blit(const unsigned int *src, int sw, int sh, unsigned int *dst, int stride,
+                 int x, int y, int dw, int dh, int cx0, int cx1)
+{
+    if (!src || dw <= 0 || dh <= 0) return;
+    if (cx0 < 0) cx0 = 0;
+    if (cx1 > 480) cx1 = 480;
+    for (int ty = 0; ty < dh; ty++)
+    {
+        int oy = y + ty;
+        if (oy < 0 || oy >= 272) continue;
+        unsigned int *row = dst + oy * stride;
+        if (dw <= sw)
+        {
+            int sy0 = ty * sh / dh, sy1 = (ty + 1) * sh / dh;
+            if (sy1 <= sy0) sy1 = sy0 + 1;
+            for (int tx = 0; tx < dw; tx++)
+            {
+                int ox = x + tx;
+                if (ox < cx0 || ox >= cx1) continue;
+                int sx0 = tx * sw / dw, sx1 = (tx + 1) * sw / dw;
+                if (sx1 <= sx0) sx1 = sx0 + 1;
+                unsigned int r = 0, g = 0, b = 0, n = 0;
+                for (int sy = sy0; sy < sy1; sy++)
+                    for (int sx = sx0; sx < sx1; sx++)
+                    {
+                        unsigned int p = src[sy * sw + sx];
+                        r += p & 0xFF; g += (p >> 8) & 0xFF; b += (p >> 16) & 0xFF; n++;
+                    }
+                row[ox] = 0xFF000000u | ((b / n) << 16) | ((g / n) << 8) | (r / n);
+            }
+        }
+        else
+        {
+            int fy = (int)(((long long)ty * 2 + 1) * sh * 128 / (2 * dh)) - 64;
+            if (fy < 0) fy = 0;
+            int y0 = fy >> 7, wy = fy & 127, y1 = y0 + 1 < sh ? y0 + 1 : y0;
+            for (int tx = 0; tx < dw; tx++)
+            {
+                int ox = x + tx;
+                if (ox < cx0 || ox >= cx1) continue;
+                int fx = (int)(((long long)tx * 2 + 1) * sw * 128 / (2 * dw)) - 64;
+                if (fx < 0) fx = 0;
+                int x0 = fx >> 7, wx = fx & 127, x1 = x0 + 1 < sw ? x0 + 1 : x0;
+                unsigned int a = src[y0 * sw + x0], b = src[y0 * sw + x1];
+                unsigned int c = src[y1 * sw + x0], d = src[y1 * sw + x1];
+                unsigned int px = 0xFF000000u;
+                for (int k = 0; k < 24; k += 8)
+                {
+                    int top = (int)((a >> k) & 0xFF) * (128 - wx) + (int)((b >> k) & 0xFF) * wx;
+                    int bot = (int)((c >> k) & 0xFF) * (128 - wx) + (int)((d >> k) & 0xFF) * wx;
+                    px |= (unsigned int)((top * (128 - wy) + bot * wy + 8192) >> 14) << k;
+                }
+                row[ox] = px;
+            }
+        }
+    }
 }
 
 /* Decodes a PNG buffer to native RGBA via libpng's simplified png_image API — the whole decode
@@ -232,6 +330,11 @@ int ki_art_load(const char *path)
 
 static unsigned int __attribute__((aligned(16))) g_photo[PHOTO_MAX * PHOTO_MAX];
 static int  g_pw, g_ph, g_photo_have;
+
+/* The same picture fitted to the 480x272 screen at full resolution, for the CPU route
+ * (ki_photo_frame). Allocated on first use; without it only the mosaic is there. */
+static unsigned int *g_photo_hi;
+static int g_hw, g_hh;
 static char g_photo_loaded[512];
 static char g_photo_status[64] = "-";
 
@@ -280,6 +383,19 @@ int ki_photo_load(const char *path)
     if (g_ph < 1) g_ph = 1;
 
     downsample_to(rgba, w, h, g_photo, g_pw, g_ph);
+
+    g_hw = g_hh = 0;
+    if (!g_photo_hi) g_photo_hi = (unsigned int *)memalign(64, 480 * 272 * 4);
+    if (g_photo_hi)
+    {
+        int fw = 480, fh = h * 480 / w;
+        if (fh > 272) { fh = 272; fw = w * 272 / h; }
+        if (fw < 1) fw = 1;
+        if (fh < 1) fh = 1;
+        if (w >= fw && h >= fh) downsample_to(rgba, w, h, g_photo_hi, fw, fh);
+        else                    upsample_to(rgba, w, h, g_photo_hi, fw, fh);
+        g_hw = fw; g_hh = fh;
+    }
     free(rgba);
 
     snprintf(g_photo_status, sizeof(g_photo_status), "ok %dx%d", w, h);
@@ -316,8 +432,25 @@ void ki_photo_draw(void)
         }
     }
 
+    /* In batches: one draw of all 46k vertices shows nothing in PPSSPP (the cover's 29k does);
+     * the PSP itself takes either. */
     sceGuDisable(GU_TEXTURE_2D);
-    sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, cells * 2, 0, v);
+    for (int at = 0; at < cells; at += 8192)
+    {
+        int n = cells - at < 8192 ? cells - at : 8192;
+        sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, n * 2, 0, v + at * 2);
+    }
+}
+
+/* The picture, full resolution, centred on a black 480x272 frame image. 0 when there is none. */
+int ki_photo_frame(unsigned int *dst)
+{
+    if (!g_photo_have || !g_hw || !dst) return 0;
+    for (int i = 0; i < 480 * 272; i++) dst[i] = 0xFF000000u;
+    int ox = (480 - g_hw) / 2, oy = (272 - g_hh) / 2;
+    for (int y = 0; y < g_hh; y++)
+        memcpy(dst + (oy + y) * 480 + ox, g_photo_hi + y * g_hw, (size_t)g_hw * 4);
+    return 1;
 }
 
 int ki_art_have(void) { return g_have; }
@@ -338,10 +471,21 @@ int ki_art_have(void) { return g_have; }
  */
 #define ART_GRID 120   /* effectively per-pixel on the 120px panel */
 
+static void draw_tex(const unsigned int *tex, int x, int y, int size);
+
 void ki_art_draw(int x, int y, int size)
 {
     if (!g_have) return;
+    draw_tex(g_tex, x, y, size);
+}
 
+void ki_art_draw_rgba(const unsigned int *tex, int x, int y, int size)
+{
+    if (tex) draw_tex(tex, x, y, size);
+}
+
+static void draw_tex(const unsigned int *tex, int x, int y, int size)
+{
     struct V { unsigned int c; short x, y, z; };
     int cells = ART_GRID * ART_GRID;
     struct V *v = (struct V *)sceGuGetMemory((unsigned)cells * 2 * sizeof(struct V));
@@ -354,7 +498,7 @@ void ki_art_draw(int x, int y, int size)
         int y1 = y + (gy + 1) * size / ART_GRID;
         for (int gx = 0; gx < ART_GRID; gx++)
         {
-            unsigned int col = g_tex[sy * ART_TEX + (gx * ART_TEX / ART_GRID)];
+            unsigned int col = tex[sy * ART_TEX + (gx * ART_TEX / ART_GRID)];
             int x0 = x + gx * size / ART_GRID;
             int x1 = x + (gx + 1) * size / ART_GRID;
 

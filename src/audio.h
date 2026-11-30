@@ -49,6 +49,16 @@ int ki_audio_take_finished(void);
  * must say why, not just sit at 00:00. */
 const char *ki_audio_error(void);
 
+/* Crossfade (PMC's Now Playing setting): `ms` of overlap into the next track, 0 = off. The UI
+ * names the next track with ki_audio_set_next (NULL = none) whenever it changes; near the end of
+ * the playing track the decoder opens it, fades across and carries on with it — no stop and no
+ * ki_audio_take_finished. ki_audio_take_advanced then reports 1 once, and ki_audio_now_path says
+ * which file is playing. Tracks of another sample rate change over without a fade. */
+void ki_audio_set_crossfade(int ms);
+void ki_audio_set_next(const char *path);
+int  ki_audio_take_advanced(void);
+const char *ki_audio_now_path(void);
+
 /* ---- visualiser tap ------------------------------------------------------------------------
  *
  * Copies up to `n` of the most recently decoded samples, mixed to mono. Returns how many.

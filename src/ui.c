@@ -7,6 +7,17 @@
 
 #include "ui.h"
 #include "cp932.h"
+#include "pmcpack.h"
+
+#include <string.h>
+
+/* A full-screen picture the CPU copies into the frame before the GPU draws on it, used in place
+ * of the clear when a frame is begun with the matching colour. This is how the PMC theme's real
+ * background reaches the screen: the same direct-to-VRAM route the video frames take, since
+ * textured sprites do not show on this panel. */
+static const unsigned int *g_backdrop;
+static unsigned int        g_backdrop_key;
+static int                 g_frame_backdrop;
 
 #define SCR_W 480
 #define SCR_H 272
@@ -172,8 +183,64 @@ int ui_fonts(const char **why)
     return 0;
 }
 
+void ui_set_backdrop(const unsigned int *img, unsigned int key)
+{
+    g_backdrop = img;
+    g_backdrop_key = key;
+}
+
+int ui_backdrop_on(void) { return g_frame_backdrop; }
+
+#ifdef KI_EMU
+/* Emulator test builds: PPSSPP never shows what the CPU writes into VRAM (it draws the GPU's
+ * frames on the host), so here the picture goes to the GPU as a texture instead, in 64-pixel
+ * strips. Textured sprites draw in PPSSPP; on Hamza's PSP they do not, which is why the real
+ * build copies the picture in below. Same picture either way. */
+void ui_begin_image(const unsigned int *img)
+{
+    struct V { unsigned short u, v; short x, y, z; };
+    sceKernelDcacheWritebackRange((void *)img, SCR_W * SCR_H * 4);
+    g_frame_backdrop = 0;
+    sceGuStart(GU_DIRECT, g_list);
+    sceGuClearColor(0xFF000000);
+    sceGuClearDepth(0);
+    sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
+    sceGuScissor(0, 0, SCR_W, SCR_H);
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);   /* alpha from the picture (opaque): blending is on */
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    for (int x0 = 0; x0 < SCR_W; x0 += 64)
+    {
+        int w = SCR_W - x0 < 64 ? SCR_W - x0 : 64;
+        sceGuTexImage(0, 64, 512, SCR_W, img + x0);
+        sceGuTexFlush();
+        struct V *v = (struct V *)sceGuGetMemory(2 * sizeof(struct V));
+        v[0].u = 0;                   v[0].v = 0;                     v[0].x = (short)x0;       v[0].y = 0;             v[0].z = 0;
+        v[1].u = (unsigned short)w;   v[1].v = (unsigned short)SCR_H; v[1].x = (short)(x0 + w); v[1].y = (short)SCR_H; v[1].z = 0;
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
+    }
+    sceGuDisable(GU_TEXTURE_2D);
+}
+#else
+void ui_begin_image(const unsigned int *img)
+{
+    /* Through the cache (fast), then written back, so nothing is still sitting in the data cache
+     * when the GPU reads the buffer. 480 visible columns of the 512-wide buffer. */
+    unsigned int *d = (unsigned int *)ui_backbuffer();
+    for (int y = 0; y < SCR_H; y++)
+        memcpy(d + y * BUF_W, img + y * SCR_W, SCR_W * 4);
+    sceKernelDcacheWritebackRange(d, BUF_W * SCR_H * 4);
+    ui_begin_noclear();
+    sceGuScissor(0, 0, SCR_W, SCR_H);
+    g_frame_backdrop = 1;
+}
+#endif
+
 void ui_begin(unsigned int clear_abgr)
 {
+    if (g_backdrop && clear_abgr == g_backdrop_key) { ui_begin_image(g_backdrop); return; }
+    g_frame_backdrop = 0;
     sceGuStart(GU_DIRECT, g_list);
     sceGuClearColor(clear_abgr);
     /* Depth test is on (as in the sample), so the depth buffer has to be cleared with the
@@ -300,6 +367,31 @@ void ui_gradient(unsigned int top_abgr, unsigned int bot_abgr)
     ui_rect_grad(0, 0, SCR_W, SCR_H, top_abgr, bot_abgr);
 }
 
+/* Same quad, a colour per corner. The strip is two triangles split along the top-right to
+ * bottom-left diagonal, so this is not a true bilinear blend — close enough for a soft
+ * background, and the same vertex format ui_rect_grad already proved on the panel. */
+void ui_rect_grad4(int x, int y, int w, int h, unsigned int tl, unsigned int tr,
+                   unsigned int bl, unsigned int br)
+{
+    struct V { unsigned int c; short x, y, z; };
+    struct V *v = (struct V *)sceGuGetMemory(4 * sizeof(struct V));
+
+    v[0].c = tl; v[0].x = (short)x;       v[0].y = (short)y;       v[0].z = 0;
+    v[1].c = tr; v[1].x = (short)(x + w); v[1].y = (short)y;       v[1].z = 0;
+    v[2].c = bl; v[2].x = (short)x;       v[2].y = (short)(y + h); v[2].z = 0;
+    v[3].c = br; v[3].x = (short)(x + w); v[3].y = (short)(y + h); v[3].z = 0;
+
+    sceGuDisable(GU_TEXTURE_2D);
+    sceGuDisable(GU_CULL_FACE);
+    sceGuDrawArray(GU_TRIANGLE_STRIP, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 4, 0, v);
+    sceGuEnable(GU_CULL_FACE);
+}
+
+void ui_gradient4(unsigned int tl, unsigned int tr, unsigned int bl, unsigned int br)
+{
+    ui_rect_grad4(0, 0, SCR_W, SCR_H, tl, tr, bl, br);
+}
+
 /* Characters that came out of ki_cp932_to_ucs2 as substitutions. Non-zero means the card holds
  * a byte sequence CP932 has no character for — reported rather than left to look like a font
  * problem later. */
@@ -353,6 +445,11 @@ static int prep(const char *sjis, unsigned short *buf)
 
 float ui_text_ex(float x, float y, unsigned int col, float size, float angle, const char *sjis)
 {
+    /* Large ASCII text goes to the PMC theme's Segoe Light when the theme is on (pmcpack.h says
+     * exactly which); everything else, and all of it when the theme is off, stays here. */
+    float end;
+    if (pk_text(x, y, col, size, angle, sjis, &end)) return end;
+
     if (!g_ltn) return x;
 
     style(col, size, angle);
@@ -369,6 +466,9 @@ void ui_text(float x, float y, unsigned int col, const char *sjis)
 
 float ui_width(const char *sjis, float size)
 {
+    float pw;
+    if (pk_width(sjis, size, &pw)) return pw;
+
     if (!g_ltn) return 0.0f;
 
     style(UI_WHITE, size, 0.0f);
@@ -446,8 +546,13 @@ void ui_text_clip_ucs2(float x, float y, float maxw, unsigned int col, float siz
 static int g_ui_dim;
 void ui_set_dim(int level) { g_ui_dim = level < 0 ? 0 : (level > 3 ? 3 : level); }
 
+static void (*g_frame_hook)(void);
+void ui_set_frame_hook(void (*fn)(void)) { g_frame_hook = fn; }
+
 void ui_end(void)
 {
+    if (g_frame_hook) g_frame_hook();
+
     if (g_ui_dim > 0)
     {
         static const unsigned char A[4] = { 0, 70, 130, 185 };   /* alpha per level */

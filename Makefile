@@ -11,7 +11,7 @@ TARGET = kiyomi
 # cp932_table.c is generated (scratchpad/gen_cp932.ps1) — 22KB of CP932->UCS-2 built from
 # Windows' own codec. It is checked in rather than generated at build time: the build runs in a
 # Linux container that has no CP932 codec to generate it from.
-OBJS = src/main.o src/scan.o src/ui.o src/pmc.o src/audio.o src/viz.o src/id3.o \
+OBJS = src/main.o src/scan.o src/ui.o src/pmc.o src/subs.o src/pmcpack.o src/eq.o src/audio.o src/viz.o src/wmpvis.o src/id3.o \
        src/tagidx.o src/art.o src/mp4.o src/video.o src/resume.o src/cp932.o src/cp932_table.o
 
 INCDIR   =
@@ -60,18 +60,57 @@ LIBS = -lintrafont -lpspgu -lpspdebug -lpspdisplay -lpspge -lpspctrl \
        -lpspmp3 -lpspaudio -lpspmpeg -lpspaudiocodec -lpspmpegbase \
        -ljpeg -lpng16 -lz -lpsputility -lpsppower -lm
 
+# TEST BUILDS ONLY: `make KI_DIRECT=1` adds the experimental direct H.264 path (see the KI_DIRECT
+# block in src/video.c). It brings two NEW import libraries into the EBOOT — sceMpegbase (one
+# function, src/mpegbase_avc.S) and the custom firmware's KUBridge — which is exactly the kind of
+# change the notes above say to be careful with, so it is kept out of the normal build entirely:
+# without KI_DIRECT=1 the import table is unchanged. Neither library is a duplicate of one already
+# imported (nothing else here references sceMpegbase any more, and KUBridge is new).
+ifdef KI_DIRECT
+CFLAGS += -DKI_DIRECT
+OBJS   += src/mpegbase_avc.o
+LIBS   += -lpspkubridge
+endif
+
 # One place. It reaches the XMB via PSP_EBOOT_TITLE and the module header via PSP_MODULE_INFO in
 # main.c — which said "1.0" from the day it was typed and was never touched again. A version that
 # lives in two places is a version that disagrees with itself.
-KIYOMI_VERSION = 0.99
+KIYOMI_VERSION = 1.85
+
+# Pin PARAM.SFO's MEMSIZE to 1, the value every hardware-tested build has carried. pspsdk
+# releases from August 2026 on default it to 2 for firmware above 3.90; left unpinned, the same
+# source gives a different memory layout depending on the toolchain's age. (The newer build.mak
+# prints a "flag is not necessary" note about this line. It is necessary here, for that reason.)
+PSP_LARGE_MEMORY = 1
 
 EXTRA_TARGETS   = EBOOT.PBP
 PSP_EBOOT_TITLE = Neptune Media Center $(KIYOMI_VERSION)
+# The test build says so in the XMB, so it cannot be mistaken for the normal one sitting beside it.
+ifdef KI_DIRECT
+PSP_EBOOT_TITLE = Neptune $(KIYOMI_VERSION) DIRECT TEST
+endif
 # The XMB game-list icon (144x80). Committed as a PNG because the build environment has no SVG
 # rasteriser — regenerate from docs/img/icon.svg if the art changes. build.mak packs it, and so
 # does the kiyomi-boot-fix repack below (both read $(PSP_EBOOT_ICON)).
 PSP_EBOOT_ICON  = ICON0.PNG
 CFLAGS += -DKIYOMI_VERSION=\"$(KIYOMI_VERSION)\"
+
+# Emulator test builds only: `make KI_EMU=1` leaves out the pictures the CPU writes straight into
+# video memory (theme background, startup picture), which PPSSPP never displays. See pmcpack.c.
+ifdef KI_EMU
+CFLAGS += -DKI_EMU
+endif
+# Emulator test builds only: a scripted button sequence, see KI_SCRIPT in pmc.c.
+ifdef KI_SCRIPT
+CFLAGS += -DKI_SCRIPT="\"$(KI_SCRIPT)\""
+endif
+
+# Test builds only: `make KI_AUTOPLAY=ms0:/VIDEO/clip.mp4` plays that one file straight after the
+# splash, so a change to the player can be watched in an emulator without driving the menus by
+# keyboard. Never set for a release build; with it unset the hook compiles to nothing.
+ifdef KI_AUTOPLAY
+CFLAGS += -DKI_AUTOPLAY=\"$(KI_AUTOPLAY)\"
+endif
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak

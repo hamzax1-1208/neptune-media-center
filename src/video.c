@@ -292,6 +292,18 @@ int ki_video_height(void) { return g_mp4.height; }
 
 KiVideoState ki_video_state(void) { return g_state; }
 
+/* Audio track choice. Kept across files, so a series watched in its second language stays
+ * there episode after episode; a file without that track falls back to its first. */
+static int g_want_audio;
+void ki_video_set_audio_track(int i) { g_want_audio = i < 0 ? 0 : i; }
+int  ki_video_audio_tracks(void)     { return g_mp4.audio_count; }
+int  ki_video_audio_track(void)      { return g_mp4.audio_index; }
+const char *ki_video_audio_lang(int i)
+{
+    return (i >= 0 && i < 8 && i < g_mp4.audio_count) ? g_mp4.alang[i] : "";
+}
+int  ki_video_fps_milli(void)        { return ki_mp4_fps_milli(&g_mp4); }
+
 int ki_video_take_finished(void)
 {
     int f = g_finished; g_finished = 0; return f;
@@ -595,6 +607,382 @@ static int mux_next_pack(unsigned char *out)
     return 1;
 }
 
+#ifdef KI_DIRECT
+/* ==== DIRECT DECODE (experimental, test builds only: make KI_DIRECT=1) ===========================
+ *
+ * The route PMPlayer Advance has used on real hardware since 2008, re-implemented here from what
+ * its source shows the firmware wants (no code of theirs is copied). Instead of wrapping every
+ * frame in PSMF and rebuilding the decoder at each keyframe, the raw MP4 sample goes straight in:
+ *
+ *   sceMpegGetAvcNalAu      hand over SPS, PPS and one length-prefixed sample
+ *   sceMpegAvcDecode        decode it; reports how many pictures are ready
+ *   sceMpegAvcDecodeDetail2 where those pictures' YCbCr planes are
+ *   sceMpegBaseCscAvc       convert one of them to RGBA in our buffer
+ *
+ * One decoder for the whole file, so no per-GOP rebuild and no hitch at GOP boundaries.
+ *
+ * NOTHING BELOW HAS RUN ON A PSP YET. The emulator does not implement the first and third calls
+ * at all, so this whole block is a set of informed guesses that only hardware can confirm. It is
+ * therefore built to be tested, not trusted:
+ *   - it only exists in KI_DIRECT builds; the normal build has none of it;
+ *   - it is off until switched on (Information screen), and takes effect at the next start;
+ *   - a crash marker in the config file switches it back off if the PSP froze trying it;
+ *   - every step writes its return code to ms0:/nmc_direct_log.txt;
+ *   - any failure falls back to the PSMF path above for that file.
+ *
+ * What is known to be needed and is NOT here: PMPlayer switches the Media Engine's decoder mode
+ * through a kernel module for Baseline-profile streams and for anything over 480x272. Those files
+ * stay on the classic path. */
+
+#include <kubridge.h>
+
+#define DCFG_PATH "ms0:/nmc_decoder.txt"       /* one character: see ki_video_init */
+#define DLOG_PATH "ms0:/nmc_direct_log.txt"
+#define NID_GET_AVC_NAL_AU      0x11F95CF1u    /* sceMpeg */
+#define NID_AVC_DECODE_DETAIL2  0xCF3547A2u    /* sceMpeg */
+
+/* sceMpegbase, imported by src/mpegbase_avc.S (the SDK's stub library does not carry it). */
+int sceMpegBaseCscAvc(void *rgba, int unknown, int stride, void *csc);
+
+/* Layouts as PMPlayer Advance's headers name them; field meanings beyond these are unknown. */
+typedef struct { void *sps; int sps_size; void *pps; int pps_size;
+                 int nal_prefix_size; void *nal; int nal_size; int mode; } DNal;
+typedef struct { int unk0, unk1, width, height, unk4, unk5, unk6, unk7, unk8, unk9; } DInfo;
+typedef struct { void *buf[8]; int unk0, unk1, unk2; } DYuv;
+typedef struct { int unk0, unk1, unk2, unk3; DInfo *info; int unk5, unk6, unk7, unk8, unk9, unk10;
+                 DYuv *yuv; } DDetail2;        /* longer in reality; only these are read */
+typedef struct { int height, width, mode0, mode1; void *buf[8]; } DCsc;
+
+typedef int (*GetAvcNalAuFn)(SceMpeg *mpeg, DNal *nal, SceMpegAu *au);
+typedef int (*AvcDecodeDetail2Fn)(SceMpeg *mpeg, DDetail2 **detail);
+
+static GetAvcNalAuFn      g_fn_nalau;
+static AvcDecodeDetail2Fn g_fn_detail2;
+
+static int   g_direct_pref;        /* the saved setting: 1 = direct wanted at the next start */
+static int   g_direct_ready;       /* this boot: module loaded and all three calls reachable */
+static int   g_vsh_loaded;         /* this boot: mpeg_vsh.prx is the sceMpeg in use */
+static int   g_direct;             /* the current file is on the direct path */
+static int   g_direct_open;        /* a direct session exists */
+static volatile int g_direct_fail; /* a direct call failed; decode_pump falls back */
+static int   g_direct_marker;      /* the crash marker is set and must be cleared */
+static int   g_dsample;            /* next sample to feed */
+static int   g_dfirst;             /* next AU is the first of its session */
+static int   g_dframes;            /* pictures produced this play (for the log and the marker) */
+static int   g_dlogged;            /* per-frame log lines written this play */
+static void *g_ddrtop;             /* the decoder's 2MB work area, 4MB-aligned, as PMPlayer does */
+static void *g_dmpegdata;
+static int   g_dmpegsize;
+static SceMpegRingbuffer g_dring;  /* never used as a ring; sceMpegCreate wants one to point at */
+static unsigned char g_dau_mem[64] __attribute__((aligned(64)));
+static unsigned char *g_dspspps;   /* SPS then PPS, 64-aligned */
+static char  g_direct_state[96] = "classic";
+
+static void post_seek_to_key(int key);
+
+/* ---- the log: buffered in RAM, written to the card only at safe moments (never mid-decode) ---- */
+#define DLOG_CAP 8192
+static char g_dlog[DLOG_CAP];
+static int  g_dlog_len, g_dlog_flushed;
+
+static void dlog(const char *fmt, ...)
+{
+    if (g_dlog_len > DLOG_CAP - 160) return;          /* full: stop rather than wrap */
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(g_dlog + g_dlog_len, 150, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n > 149) n = 149;
+    g_dlog_len += n;
+    g_dlog[g_dlog_len++] = '\r';
+    g_dlog[g_dlog_len++] = '\n';
+}
+
+static void dlog_flush(void)
+{
+    if (g_dlog_len == g_dlog_flushed) return;
+    SceUID fd = sceIoOpen(DLOG_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+    if (fd < 0) return;
+    sceIoWrite(fd, g_dlog + g_dlog_flushed, g_dlog_len - g_dlog_flushed);
+    sceIoClose(fd);
+    g_dlog_flushed = g_dlog_len;
+}
+
+static int dcfg_read(void)
+{
+    char c = 0;
+    SceUID fd = sceIoOpen(DCFG_PATH, PSP_O_RDONLY, 0777);
+    if (fd < 0) return -1;
+    int n = sceIoRead(fd, &c, 1);
+    sceIoClose(fd);
+    return n == 1 ? c : -1;
+}
+
+static void dcfg_write(char c)
+{
+    SceUID fd = sceIoOpen(DCFG_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (fd < 0) return;
+    sceIoWrite(fd, &c, 1);
+    sceIoClose(fd);
+}
+
+int  ki_video_decoder_pref(void)        { return g_direct_pref; }
+const char *ki_video_decoder_state(void) { return g_direct_state; }
+void ki_video_set_decoder_pref(int direct)
+{
+    g_direct_pref = direct ? 1 : 0;
+    dcfg_write(g_direct_pref ? '1' : '0');
+}
+
+/* An import stub the loader never linked is still the two instructions it was built as:
+ * `jr $ra` then `nop`. Calling one returns garbage, so every optional import is checked first. */
+static int stub_linked(const void *fn)
+{
+    const unsigned *p = (const unsigned *)fn;
+    return !(p[0] == 0x03E00008u && p[1] == 0x00000000u);
+}
+
+/* Finds an exported function by NID inside a loaded USER module by locating its library entry
+ * table in memory. This avoids adding a second "sceMpeg" import to the EBOOT, which the Makefile
+ * records as the kind of duplicate that stops an EBOOT loading at all. Returns NULL if the module
+ * is not readable from user mode, or the library or NID is not there. */
+static void *find_export(SceUID modid, const char *lib, unsigned nid)
+{
+    SceKernelModuleInfo mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.size = sizeof(mi);
+    if (sceKernelQueryModuleInfo(modid, &mi) < 0) return NULL;
+
+    unsigned lo = mi.text_addr;
+    unsigned hi = lo + mi.text_size + mi.data_size;
+    if (lo < 0x08800000u || hi > 0x0C000000u || hi <= lo) return NULL;   /* not user memory */
+    size_t liblen = strlen(lib);
+
+    for (unsigned a = (lo + 3) & ~3u; a + 16 <= hi; a += 4)
+    {
+        const unsigned *e = (const unsigned *)a;
+        unsigned name = e[0], table = e[3];
+        unsigned entlen = ((const unsigned char *)e)[8];
+        unsigned vars   = ((const unsigned char *)e)[9];
+        unsigned funcs  = ((const unsigned short *)e)[5];
+
+        if (name < lo || name + liblen + 1 > hi) continue;
+        if (entlen != 4 && entlen != 5) continue;
+        if (funcs == 0 || funcs > 512) continue;
+        if (table < lo || (table & 3) || table + (funcs + vars) * 8 > hi) continue;
+        if (memcmp((const void *)name, lib, liblen + 1) != 0) continue;
+
+        const unsigned *nids = (const unsigned *)table;
+        for (unsigned i = 0; i < funcs; i++)
+            if (nids[i] == nid) return (void *)nids[funcs + vars + i];
+        return NULL;                                   /* right library, NID absent */
+    }
+    return NULL;
+}
+
+/* Run once at start, only when the setting asks for it. Loads the XMB's own mpeg module in place
+ * of the game one and checks that the three extra calls can be reached. Logs every step. */
+static void direct_probe(void)
+{
+    static const char *const VSH = "flash0:/kd/mpeg_vsh.prx";
+    SceKernelModuleInfo mi;
+    int status = 0, r;
+
+    dlog("=== Neptune " KIYOMI_VERSION " direct-decode probe, built " __DATE__ " " __TIME__ " ===");
+    dlog("devkit=%08X  free=%dKB  largest=%dKB", (unsigned)sceKernelDevkitVersion(),
+         (int)(sceKernelTotalFreeMemSize() / 1024), (int)(sceKernelMaxFreeMemSize() / 1024));
+
+    SceUID mod = sceKernelLoadModule(VSH, 0, NULL);
+    dlog("sceKernelLoadModule(mpeg_vsh)=%08X", (unsigned)mod);
+    if (mod < 0)
+    {
+        if (stub_linked(kuKernelLoadModule))
+        {
+            mod = kuKernelLoadModule(VSH, 0, NULL);
+            dlog("kuKernelLoadModule(mpeg_vsh)=%08X", (unsigned)mod);
+        }
+        else dlog("KUBridge is not linked: no custom-firmware loader available");
+    }
+    if (mod < 0) { snprintf(g_direct_state, sizeof(g_direct_state), "direct: module would not load"); return; }
+
+    r = sceKernelStartModule(mod, 0, NULL, &status, NULL);
+    dlog("sceKernelStartModule=%08X status=%08X", (unsigned)r, (unsigned)status);
+    if (r < 0) { snprintf(g_direct_state, sizeof(g_direct_state), "direct: module would not start"); return; }
+    g_vsh_loaded = 1;
+
+    memset(&mi, 0, sizeof(mi));
+    mi.size = sizeof(mi);
+    r = sceKernelQueryModuleInfo(mod, &mi);
+    dlog("QueryModuleInfo=%08X name=%.27s attr=%04X text=%08X+%X data=%X",
+         (unsigned)r, mi.name, mi.attribute, mi.text_addr, mi.text_size, mi.data_size);
+
+    g_fn_nalau   = (GetAvcNalAuFn)find_export(mod, "sceMpeg", NID_GET_AVC_NAL_AU);
+    g_fn_detail2 = (AvcDecodeDetail2Fn)find_export(mod, "sceMpeg", NID_AVC_DECODE_DETAIL2);
+    dlog("sceMpegGetAvcNalAu=%p  sceMpegAvcDecodeDetail2=%p", (void *)g_fn_nalau, (void *)g_fn_detail2);
+
+    int csc = stub_linked(sceMpegBaseCscAvc);
+    dlog("sceMpegBaseCscAvc linked=%d", csc);
+    if (!csc)
+    {
+        /* PMPlayer loads no MPEGBASE module, so this is not expected; try the utility module. */
+        r = sceUtilityLoadModule(PSP_MODULE_AV_MPEGBASE);
+        csc = stub_linked(sceMpegBaseCscAvc);
+        dlog("sceUtilityLoadModule(MPEGBASE)=%08X -> CscAvc linked=%d", (unsigned)r, csc);
+    }
+
+    g_direct_ready = (g_fn_nalau && g_fn_detail2 && csc);
+    snprintf(g_direct_state, sizeof(g_direct_state),
+             g_direct_ready ? "direct: ready" : "direct: calls not found");
+    dlog("direct ready=%d", g_direct_ready);
+}
+
+/* Which files go direct. Baseline profile (66) and anything over 480x272 need the Media Engine
+ * switched to another decoder mode from kernel mode, which this build cannot do. */
+static int direct_eligible(void)
+{
+    int profile = g_mp4.sps_len >= 2 ? g_mp4.sps[1] : 0;
+    int ok = g_direct_ready && profile != 66 && profile != 0 &&
+             g_mp4.width > 0 && g_mp4.width <= FRAME_W && g_mp4.height > 0 && g_mp4.height <= FRAME_H &&
+             g_mp4.nal_len_size >= 1 && g_mp4.nal_len_size <= 4 && g_mp4.pps_len > 0;
+    dlog("--- play: %dx%d profile=%d naluLen=%d sps=%d pps=%d samples=%d -> %s",
+         g_mp4.width, g_mp4.height, profile, g_mp4.nal_len_size, g_mp4.sps_len, g_mp4.pps_len,
+         g_mp4.vtrk.stsz_n, ok ? "DIRECT" : (g_direct_ready ? "classic (not eligible)" : "classic"));
+    return ok;
+}
+
+static void direct_close(void)
+{
+    if (!g_direct_open) return;
+    sceMpegDelete(&g_mpeg);
+    g_direct_open = 0;
+    g_mpeg_created = 0;
+}
+
+static int direct_open(void)
+{
+    int r;
+
+    if (!g_ddrtop) g_ddrtop = memalign(0x400000, 0x200000);
+    if (!g_dspspps) g_dspspps = (unsigned char *)memalign(64, MP4_SPS_MAX + MP4_PPS_MAX);
+    if (!g_ddrtop || !g_dspspps) { fail("direct: out of memory for the work area"); return -1; }
+    memcpy(g_dspspps, g_mp4.sps, g_mp4.sps_len);
+    memcpy(g_dspspps + g_mp4.sps_len, g_mp4.pps, g_mp4.pps_len);
+
+    int size = sceMpegQueryMemSize(4);
+    if (size <= 0) { fail_rc("direct QueryMemSize(4)", size); return -1; }
+    if (!g_dmpegdata || g_dmpegsize < size)
+    {
+        free(g_dmpegdata);
+        g_dmpegdata = memalign(64, size);
+        g_dmpegsize = g_dmpegdata ? size : 0;
+    }
+    if (!g_dmpegdata) { fail("direct: out of memory for the mpeg handle"); return -1; }
+
+    memset(&g_dring, 0, sizeof(g_dring));
+    r = sceMpegCreate(&g_mpeg, g_dmpegdata, size, &g_dring, FRAME_STRIDE, 4, (SceInt32)g_ddrtop);
+    if (g_dlogged < 2) dlog("direct open: memsize(4)=%d ddrtop=%p create=%08X", size, g_ddrtop, (unsigned)r);
+    if (r != 0) { fail_rc("direct sceMpegCreate", r); return -1; }
+
+    memset(g_dau_mem, 0xFF, sizeof(g_dau_mem));
+    r = sceMpegInitAu(&g_mpeg, (unsigned char *)g_ddrtop + 0x10000, (SceMpegAu *)g_dau_mem);
+    if (g_dlogged < 2) dlog("direct open: initAu=%08X", (unsigned)r);
+    if (r != 0) { sceMpegDelete(&g_mpeg); fail_rc("direct sceMpegInitAu", r); return -1; }
+
+    g_mpeg_created = 1;
+    g_direct_open = 1;
+    return 0;
+}
+
+/* One sample in, zero or more pictures out into the frame queue. Returns 1 if at least one picture
+ * was queued. Mirrors decode_next_frame's contract: sets g_dbg_rc (0 = fed fine) and g_es_eof. */
+static int direct_decode_next(void)
+{
+    const Mp4Track *t = &g_mp4.vtrk;
+    unsigned long long off; unsigned size; int key = 0;
+
+    if (g_direct_fail) return 0;
+    if (g_dsample >= t->stsz_n) { g_es_eof = 1; g_dbg_rc = -1; return 0; }
+
+    /* The card read happens BEFORE the ME lock, like every other read in this file. */
+    if (!ki_mp4_sample(t, g_dsample, &off, &size, &key) ||
+        read_sample(g_fd, off, size, g_au, AU_CAP) != (int)size)
+    { g_es_eof = 1; g_dbg_rc = -1; return 0; }
+
+    DNal nal;
+    nal.sps = g_dspspps;                   nal.sps_size = g_mp4.sps_len;
+    nal.pps = g_dspspps + g_mp4.sps_len;   nal.pps_size = g_mp4.pps_len;
+    nal.nal_prefix_size = g_mp4.nal_len_size;
+    nal.nal = g_au;                        nal.nal_size = (int)size;
+    nal.mode = g_dfirst ? 3 : 0;           /* 3 on the first unit of a session, as PMPlayer does */
+
+    int r_au, r_dec = 0, r_det = 0, r_csc = 0, queued = 0, w = 0, h = 0;
+    SceInt32 pics = 0;
+    DDetail2 *det = NULL;
+
+    sceKernelDcacheWritebackInvalidateAll();
+    me_lock();
+    r_au = g_fn_nalau(&g_mpeg, &nal, (SceMpegAu *)g_dau_mem);
+    if (r_au == 0) r_dec = sceMpegAvcDecode(&g_mpeg, (SceMpegAu *)g_dau_mem, FRAME_STRIDE, 0, &pics);
+    if (r_au == 0 && r_dec == 0) r_det = g_fn_detail2(&g_mpeg, &det);
+    me_unlock();
+
+    int ok = (r_au == 0 && r_dec == 0 && r_det == 0);
+    if (ok && pics > 0 && det && det->info && det->yuv)
+    {
+        w = det->info->width; h = det->info->height;
+        if (w > FRAME_W || h > FRAME_H || w <= 0 || h <= 0) ok = 0;   /* would overrun our buffer */
+        for (int k = 0; ok && k < pics; k++)
+        {
+            /* Extra pictures from one unit (reordered streams) wait for room in the queue; if the
+             * display never makes room they are dropped rather than overwriting a queued frame. */
+            if (k > 0)
+            {
+                int waited = 0;
+                while (VQ_COUNT() >= NVBUF - 1 && waited++ < 400 && !g_quit) sceKernelDelayThread(1000);
+                if (VQ_COUNT() >= NVBUF - 1) break;
+            }
+            DCsc csc;
+            csc.height = (det->info[k].height + 15) >> 4;
+            csc.width  = (det->info[k].width + 15) >> 4;
+            csc.mode0 = 0; csc.mode1 = 0;
+            for (int b = 0; b < 8; b++) csc.buf[b] = det->yuv[k].buf[b];
+
+            me_lock();
+            r_csc = sceMpegBaseCscAvc(g_vbuf[g_wr], 0, FRAME_STRIDE, &csc);
+            me_unlock();
+            if (r_csc != 0) { ok = 0; break; }
+            sceKernelDcacheInvalidateRange(g_vbuf[g_wr], FRAME_STRIDE * FRAME_H * 4);
+            g_wr = (g_wr + 1) % NVBUF;
+            queued++;
+            g_dframes++;
+        }
+    }
+
+    if (g_dlogged < 8 || !ok)
+    {
+        if (g_dlogged < 40)
+            dlog("s%d key=%d size=%u mode=%d: nalAu=%08X decode=%08X pics=%d detail2=%08X %dx%d csc=%08X queued=%d",
+                 g_dsample, key, size, nal.mode, (unsigned)r_au, (unsigned)r_dec, (int)pics, (unsigned)r_det,
+                 w, h, (unsigned)r_csc, queued);
+        g_dlogged++;
+        if (g_dlogged == 8 || !ok) dlog_flush();      /* outside the lock; a handful of times per play */
+    }
+
+    g_dbg_fed++;
+    g_dfirst = 0;
+    g_dsample++;
+    if (!ok) { g_direct_fail = 1; g_dbg_rc = -1; return 0; }
+    g_dbg_rc = 0;
+
+    /* Thirty pictures without a freeze: the crash marker has done its job for this boot. */
+    if (g_direct_marker && g_dframes >= 30) { dcfg_write('1'); g_direct_marker = 0; }
+
+    if (queued) { g_dbg_img++; return 1; }
+    return 0;
+}
+#endif /* KI_DIRECT */
+
 static SceInt32 ring_cb(ScePVoid pData, SceInt32 numPackets, ScePVoid param)
 {
     (void)param;
@@ -623,6 +1011,9 @@ static SceInt32 ring_cb(ScePVoid pData, SceInt32 numPackets, ScePVoid param)
  * sceMpegAvcDecode straight to the RGBA framebuffer. Returns 1 when a frame was produced. */
 static int decode_next_frame(void)
 {
+#ifdef KI_DIRECT
+    if (g_direct) return direct_decode_next();
+#endif
     /* NO file I/O anywhere in this ME-locked region — vlog's sceIo* calls between getAu and
      * AvcDecode were disrupting the Media Engine mid-decode (crash at a shifting frame). */
     me_lock();
@@ -667,7 +1058,7 @@ int  ki_video_zoom(void)         { return g_zoom; }
 /* Software output volume, 0..100 percent, scaled into the SRC output level. Independent of (and on
  * top of) the PSP's hardware volume keys — this is the one the app can show a bar for. Persists. */
 static int g_volume = 100;
-void ki_video_set_volume(int pct) { g_volume = pct < 0 ? 0 : (pct > 100 ? 100 : pct); }
+void ki_video_set_volume(int pct) { g_volume = pct < 0 ? 0 : (pct > KI_VIDEO_VOL_MAX ? KI_VIDEO_VOL_MAX : pct); }
 int  ki_video_volume(void)        { return g_volume; }
 
 void ki_video_info(char *out, int cap)
@@ -683,8 +1074,15 @@ void ki_video_info(char *out, int cap)
     else
         snprintf(aud, sizeof(aud), "no audio");
 
+#ifdef KI_DIRECT
+    /* Test builds say which decoder this file is actually on. */
+    snprintf(out, cap, "H.264 %dx%d  %d.%02dfps  |  %s  |  ~%d kbps  |  %s",
+             g_mp4.width, g_mp4.height, fps / 1000, (fps % 1000) / 10, aud, kbps,
+             g_direct ? "DIRECT" : "classic");
+#else
     snprintf(out, cap, "H.264 %dx%d  %d.%02dfps  |  %s  |  ~%d kbps",
              g_mp4.width, g_mp4.height, fps / 1000, (fps % 1000) / 10, aud, kbps);
+#endif
 }
 
 static void blit_frame(void *dst, int stride)
@@ -847,6 +1245,23 @@ int ki_video_blit_last(void *dst, int stride)
 /* Decode one frame into the queue and, at a GOP boundary, roll to the next GOP's session. */
 static void decode_pump(void)
 {
+#ifdef KI_DIRECT
+    /* A direct call failed. Give this file to the classic path from the keyframe at or before the
+     * failing sample, through the ordinary seek handshake so audio and video re-anchor together. */
+    if (g_direct && g_direct_fail)
+    {
+        int at  = g_dsample > 0 ? g_dsample - 1 : 0;
+        int key = keyframe_at_or_before(&g_mp4.vtrk, at);
+        mpeg_session_close();
+        g_direct = 0;
+        g_direct_fail = 0;
+        if (g_direct_marker) { dcfg_write('1'); g_direct_marker = 0; }   /* it failed, it did not freeze */
+        dlog("direct failed at sample %d -> classic from keyframe %d", at, key);
+        dlog_flush();
+        post_seek_to_key(key);
+        return;
+    }
+#endif
     decode_next_frame();
     if (g_es_eof && g_dbg_rc != 0)          /* current GOP drained */
     {
@@ -957,7 +1372,19 @@ static int audio_out_thread(SceSize args, void *argp)
         if (g_prime || g_scrub)     { sceKernelDelayThread(1000);  continue; }  /* seek/scan: hold+mute the clock */
         if (PCM_COUNT() == 0)       { sceKernelDelayThread(1000);  continue; }  /* starved: brief wait */
 
-        sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX * g_volume / 100, g_pcmring[g_pcm_rd]);
+        /* Up to 100% is the channel's own volume. Above it (PMPlayer's "volume boost", for quiet
+         * fansubs) the samples themselves are scaled, saturating rather than wrapping. */
+        if (g_volume > 100)
+        {
+            short *pcm = g_pcmring[g_pcm_rd];
+            for (int i = 0; i < 2048; i++)
+            {
+                int v = pcm[i] * g_volume / 100;
+                pcm[i] = (short)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+            }
+            sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, pcm);
+        }
+        else sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX * g_volume / 100, g_pcmring[g_pcm_rd]);
         g_pcm_rd = (g_pcm_rd + 1) % APCM_RING;
         g_audio_samples += 1024;
     }
@@ -978,11 +1405,39 @@ int ki_video_init(const char **why)
      * may already be up (ki_audio_init loaded AVCODEC for sceMp3), in which case the load returns
      * "already loaded" (0x80111102) — negative but NOT a failure, so the codes are only recorded. */
     g_mod_avc = sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC);
+#ifdef KI_DIRECT
+    /* The saved setting is one character: '0' classic, '1' direct wanted, '2' a direct attempt was
+     * in progress. Reading '2' at start means the last attempt never finished — the PSP froze or
+     * was switched off mid-try — so the setting is put back to classic instead of trying again. */
+    {
+        int c = dcfg_read();
+        if (c == '2')
+        {
+            dcfg_write('0');
+            snprintf(g_direct_state, sizeof(g_direct_state), "direct froze last time; back to classic");
+            dlog("=== start: found the crash marker, direct decode switched off ===");
+        }
+        else if (c == '1')
+        {
+            g_direct_pref = 1;
+            sceIoRemove(DLOG_PATH);          /* a fresh log per armed start */
+            dcfg_write('2');
+            direct_probe();
+            dcfg_write('1');                 /* the probe returned: no freeze */
+        }
+    }
+    /* With the XMB's mpeg module in place the game one must not be loaded on top of it. */
+    if (!g_vsh_loaded)
+#endif
     sceUtilityLoadModule(PSP_MODULE_AV_MPEGBASE);
     g_mod_aac = sceUtilityLoadModule(PSP_MODULE_AV_AAC);
 
     /* sceMpeg's global init, once. Per-video Create/Delete happens in setup/close. */
-    if (sceMpegInit() < 0) { *why = "sceMpegInit failed"; return -1; }
+    int mpeg_init = sceMpegInit();
+#ifdef KI_DIRECT
+    if (g_direct_pref) { dlog("sceMpegInit=%08X (vsh module in use: %d)", (unsigned)mpeg_init, g_vsh_loaded); dlog_flush(); }
+#endif
+    if (mpeg_init < 0) { *why = "sceMpegInit failed"; return -1; }
 
     g_me_mutex = sceKernelCreateSema("ki_me", 0, 1, 1, NULL);
     if (g_me_mutex < 0) { *why = "could not create ME mutex"; return -1; }
@@ -1059,6 +1514,12 @@ void ki_video_stop(void)
 {
     stop_threads();
     close_stream();
+#ifdef KI_DIRECT
+    if (g_direct_marker) { dcfg_write('1'); g_direct_marker = 0; }   /* stopped normally: no freeze */
+    if (g_direct) dlog("stop: %d pictures decoded direct", g_dframes);
+    g_direct = 0;
+    dlog_flush();
+#endif
 
     if (g_src_open) { sceAudioSRCChRelease(); g_src_open = 0; }
 
@@ -1077,6 +1538,9 @@ void ki_video_stop(void)
  * decode it, tear the session down, and open a new one for the next GOP. */
 static int mpeg_session_open(void)
 {
+#ifdef KI_DIRECT
+    if (g_direct) return direct_open();
+#endif
     int r;
     int ringSize = sceMpegRingbufferQueryMemSize(VID_RING_PACKETS);
     if ((r = sceMpegRingbufferConstruct(&g_ring, VID_RING_PACKETS, g_ringdata, ringSize,
@@ -1104,6 +1568,9 @@ static int mpeg_session_open(void)
 
 static void mpeg_session_close(void)
 {
+#ifdef KI_DIRECT
+    if (g_direct_open) { direct_close(); return; }
+#endif
     if (!g_mpeg_created) return;
     vlog("  close A: esbuf=%p stream=%p\n", g_esbuf, (void*)g_avc_stream);
     /* Minimal teardown: sceMpegDelete alone frees the ES buffer and registered streams. Freeing the
@@ -1117,6 +1584,18 @@ static void mpeg_session_close(void)
 /* Open a fresh session that muxes+decodes the GOP starting at startFrame (up to the next keyframe). */
 static int segment_start(int startFrame)
 {
+#ifdef KI_DIRECT
+    if (g_direct)
+    {
+        /* One session runs from here to the end of the file: there is no per-GOP boundary. */
+        g_gop_start = startFrame;
+        g_gop_end   = g_mp4.vtrk.stsz_n;
+        g_dsample   = startFrame;
+        g_dfirst    = 1;
+        g_es_eof    = 0;
+        return mpeg_session_open();
+    }
+#endif
     g_gop_start  = startFrame;
     g_gop_end    = vid_next_key(startFrame);
     g_mux_sample = startFrame;
@@ -1187,6 +1666,32 @@ static int setup_decoders(void)
         g_stream_size   = packs * PACK_SIZE;
         g_total_dur_90k = (long long)n * g_mux_frame_90k;
 
+#ifdef KI_DIRECT
+        /* Try the direct path first when it is available and this file qualifies. If its session
+         * will not even open, say so in the log and carry on with the classic one below. */
+        g_direct_fail = 0;
+        g_dframes = 0;
+        g_dlogged = 0;
+        g_direct = direct_eligible();
+        if (g_direct)
+        {
+            /* Crash marker: if the PSP freezes in the first frames, the next start reads this and
+             * switches the setting back. Cleared after 30 pictures, on failure, or on stop. */
+            dcfg_write('2');
+            g_direct_marker = 1;
+            if (segment_start(0) < 0)
+            {
+                dlog("direct session would not open: %s -> classic", g_error ? g_error : "?");
+                mpeg_session_close();
+                g_direct = 0;
+                g_error = NULL;
+                dcfg_write('1');
+                g_direct_marker = 0;
+            }
+        }
+        dlog_flush();
+        if (!g_direct)
+#endif
         /* Open the first GOP's session (frame 0). Each subsequent GOP re-opens in ki_video_step. */
         if (segment_start(0) < 0) return -1;
         (void)r;
@@ -1324,7 +1829,7 @@ int ki_video_play(const char *path)
         (path[L-1]=='f'||path[L-1]=='F'))
         return pmf_selftest(path);
 
-    if (!ki_mp4_open(path, &g_mp4))
+    if (!ki_mp4_open_audio(path, &g_mp4, g_want_audio))
     { fail(ki_mp4_error()); return -1; }
     g_mp4_open = 1;
 
@@ -1600,4 +2105,9 @@ void ki_video_shutdown(void)
     free(g_ringdata);  g_ringdata = NULL;
     free(g_mpegdata);  g_mpegdata = NULL;
     free(g_esbuf_big); g_esbuf_big = NULL;
+#ifdef KI_DIRECT
+    free(g_ddrtop);    g_ddrtop = NULL;
+    free(g_dmpegdata); g_dmpegdata = NULL; g_dmpegsize = 0;
+    free(g_dspspps);   g_dspspps = NULL;
+#endif
 }

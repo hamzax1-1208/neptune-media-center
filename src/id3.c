@@ -68,6 +68,73 @@ static void put(unsigned short *dst, int cap, int *n, unsigned short u)
     if (*n < cap - 1) dst[(*n)++] = u;
 }
 
+/* ID3v1's numbered genres (0-79) and Winamp's extension (80-147). ID3v2 TCON may refer to them
+ * as "(17)", "(17)Rock" or a bare "17". */
+static const char *const GENRE_NAMES[] = {
+    "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk",
+    "Grunge", "Hip-Hop", "Jazz", "Metal", "New Age", "Oldies",
+    "Other", "Pop", "R&B", "Rap", "Reggae", "Rock",
+    "Techno", "Industrial", "Alternative", "Ska", "Death Metal", "Pranks",
+    "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk",
+    "Fusion", "Trance", "Classical", "Instrumental", "Acid", "House",
+    "Game", "Sound Clip", "Gospel", "Noise", "Alternative Rock", "Bass",
+    "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock",
+    "Ethnic", "Gothic", "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk",
+    "Eurodance", "Dream", "Southern Rock", "Comedy", "Cult", "Gangsta",
+    "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret",
+    "New Wave", "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi",
+    "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical",
+    "Rock & Roll", "Hard Rock", "Folk", "Folk-Rock", "National Folk", "Swing",
+    "Fast Fusion", "Bebop", "Latin", "Revival", "Celtic", "Bluegrass",
+    "Avantgarde", "Gothic Rock", "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock",
+    "Big Band", "Chorus", "Easy Listening", "Acoustic", "Humour", "Speech",
+    "Chanson", "Opera", "Chamber Music", "Sonata", "Symphony", "Booty Bass",
+    "Primus", "Porn Groove", "Satire", "Slow Jam", "Club", "Tango",
+    "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle",
+    "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall",
+    "Goa", "Drum & Bass", "Club-House", "Hardcore", "Terror", "Indie",
+    "BritPop", "Afro-Punk", "Polsk Punk", "Beat", "Christian Gangsta Rap", "Heavy Metal",
+    "Black Metal", "Crossover", "Contemporary Christian", "Christian Rock", "Merengue", "Salsa",
+    "Thrash Metal", "Anime", "J-Pop", "Synthpop"
+};
+#define GENRE_COUNT ((int)(sizeof(GENRE_NAMES) / sizeof(GENRE_NAMES[0])))
+
+static void put_ascii(unsigned short *dst, int cap, const char *s)
+{
+    int i = 0;
+    for (; s[i] && i < cap - 1; i++) dst[i] = (unsigned char)s[i];
+    dst[i] = 0;
+}
+
+/* Rewrites a decoded TCON in place into a plain genre name. */
+static void normalise_genre(unsigned short *g, int cap)
+{
+    int i = 0, n = 0, digits = 0;
+    if (g[0] == '(')
+    {
+        i = 1;
+        if (g[1] == 'R' && g[2] == 'X' && g[3] == ')') { put_ascii(g, cap, "Remix"); return; }
+        if (g[1] == 'C' && g[2] == 'R' && g[3] == ')') { put_ascii(g, cap, "Cover"); return; }
+        while (g[i] >= '0' && g[i] <= '9') { n = n * 10 + (g[i] - '0'); i++; digits++; }
+        if (!digits || g[i] != ')') return;           /* "(something else" : leave it */
+        i++;
+        if (g[i])                                      /* "(17)Rock": the words win */
+        {
+            int k = 0;
+            while (g[i] && k < cap - 1) g[k++] = g[i++];
+            g[k] = 0;
+            return;
+        }
+    }
+    else
+    {
+        while (g[i] >= '0' && g[i] <= '9') { n = n * 10 + (g[i] - '0'); i++; digits++; }
+        if (!digits || g[i]) return;                   /* ordinary words */
+    }
+    if (n >= 0 && n < GENRE_COUNT) put_ascii(g, cap, GENRE_NAMES[n]);
+    else g[0] = 0;
+}
+
 static void decode(const unsigned char *src, int len, int enc, unsigned short *dst, int cap)
 {
     int n = 0;
@@ -312,6 +379,8 @@ int ki_id3_read(const char *path, KiTags *t)
 
                     else if (!memcmp(id, "TALB", idlen) || !memcmp(id, "TAL", idlen))
                     { decode(txt, tlen, enc, t->album, KI_TAG_SHORT); t->have = 1; }
+                    else if (!memcmp(id, "TCON", idlen) || !memcmp(id, "TCO", idlen))
+                    { decode(txt, tlen, enc, t->genre, KI_TAG_SHORT); normalise_genre(t->genre, KI_TAG_SHORT); }
 
                     else if (!memcmp(id, "TRCK", idlen) || !memcmp(id, "TRK", idlen))
                     { t->track = track_of(txt, tlen, enc); }

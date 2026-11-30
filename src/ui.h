@@ -99,6 +99,23 @@ void ui_gradient(unsigned int top_abgr, unsigned int bot_abgr);
  * the visualiser's bars want it, and a flat bar is most of why a spectrum looks cheap. */
 void ui_rect_grad(int x, int y, int w, int h, unsigned int top_abgr, unsigned int bot_abgr);
 
+/* The same, with a colour per corner (top-left, top-right, bottom-left, bottom-right). The real
+ * PMC background is a diagonal gradient and its header band a horizontal one; two-colour vertical
+ * shading cannot draw either. ui_gradient4 is the full-screen form. */
+void ui_rect_grad4(int x, int y, int w, int h, unsigned int tl, unsigned int tr,
+                   unsigned int bl, unsigned int br);
+void ui_gradient4(unsigned int tl, unsigned int tr, unsigned int bl, unsigned int br);
+
+/* A 480x272 RGBA picture copied into the frame by the CPU instead of clearing it. Once set, any
+ * ui_begin(key) frame starts from the picture; ui_backdrop_on says whether THIS frame did, so a
+ * screen can skip drawing its own background over it. NULL turns it off. */
+void ui_set_backdrop(const unsigned int *img, unsigned int key);
+int  ui_backdrop_on(void);
+void ui_begin_image(const unsigned int *img);   /* one frame from an explicit picture */
+
+/* A function run once at the end of every frame, whichever screen drew it (power policy). */
+void ui_set_frame_hook(void (*fn)(void));
+
 /* A solid triangle pointing left (dir < 0) or right (dir > 0), centred on (cx, cy).
  *
  * Drawn rather than typed. The pivot arrows are ◄ ► (U+25C4/U+25BA) and ltn8 holds 324 glyphs —

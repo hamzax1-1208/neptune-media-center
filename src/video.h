@@ -112,7 +112,9 @@ int  ki_video_zoom(void);
  * overlay. Writes at most `cap` bytes (NUL-terminated). */
 void ki_video_info(char *out, int cap);
 
-/* Software output volume, 0..100 percent (on top of the PSP's hardware volume). Persists. */
+/* Software output volume, 0..KI_VIDEO_VOL_MAX percent (on top of the PSP's hardware volume).
+ * Above 100 the samples are amplified (with clipping), for quiet sources. Persists. */
+#define KI_VIDEO_VOL_MAX 200
 void ki_video_set_volume(int pct);
 int  ki_video_volume(void);
 
@@ -142,5 +144,27 @@ const char *ki_video_error(void);
  * than refusing the file when the AAC decoder will not set up — this reports that as a minor note
  * for the overlay, not a fatal error. */
 const char *ki_video_audio_note(void);
+
+/* ---- audio tracks (multi-audio files) ---------------------------------------------------
+ * The choice applies from the next ki_video_play; the player re-opens the file at the current
+ * position to switch. The language is an ISO 639-2 code ("jpn") or "" when the file has none. */
+void ki_video_set_audio_track(int i);
+int  ki_video_audio_tracks(void);
+int  ki_video_audio_track(void);
+const char *ki_video_audio_lang(int i);
+
+/* The video's frame rate in frames per 1000 s (for MicroDVD subtitles), 0 if unknown. */
+int  ki_video_fps_milli(void);
+
+#ifdef KI_DIRECT
+/* ---- experimental direct decoder (test builds only: make KI_DIRECT=1) -----------------------
+ *
+ * The setting is read once at start, so a change takes effect the next time the app is launched.
+ * `pref` is what is saved (1 = direct wanted); `state` is one line saying what this run actually
+ * got: "classic", "direct: ready", or why it is not. Details go to ms0:/nmc_direct_log.txt. */
+int  ki_video_decoder_pref(void);
+void ki_video_set_decoder_pref(int direct);
+const char *ki_video_decoder_state(void);
+#endif
 
 #endif

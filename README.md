@@ -15,10 +15,10 @@ media center for a dead handheld you might as well do it in the aesthetic of a *
 product. It's named after Microsoft's **Windows Neptune** codename (a cancelled OS from 2000),
 not the anime character with the mirror. I will not be elaborating.
 
-> **Status: v0.99.** Runs flawlessly on a **PSP-3000**. Whether it runs on a PSP-1000 or a Go is
-> currently a matter of faith and pending shipping confirmation. **1.0 is the version where faith
-> becomes a receipt** — i.e. once I've watched it boot on the other models with my own eyes,
-> instead of confidently assuring you it *definitely* will.
+> **Status: v1.85.** The player underneath is the one that runs flawlessly on a **PSP-3000**.
+> What 1.85 adds on top — the colours measured from a real Portable Media Center, and subtitles —
+> has so far been checked in an emulator, not on the handheld. Whether any of it runs on a
+> PSP-1000 or a Go is still a matter of faith and pending shipping confirmation.
 
 ---
 
@@ -32,12 +32,54 @@ not the anime character with the mirror. I will not be elaborating.
   of real decoded thumbnails (△), **chapters** when the file has them (□, plus ◄/► to skip),
   **SELECT** for an on-screen button legend, and **resume** — it remembers where you stopped and
   offers to pick it back up.
+- **Subtitles** — put `Episode 01.srt` (or `.ass`, `.ssa`, `.sub`) next to `Episode 01.mp4` and
+  it shows up, white with a black outline, lifted out of the way when the scrubber is on screen.
+  SubRip, Advanced SubStation (the fansub format: overlapping signs and dialogue both show, vector
+  drawings are skipped) and MicroDVD are all read, and the format is detected from the text, not
+  the name. UTF-8, UTF-16 and Windows-1254 (Turkish) files are told apart automatically; style
+  tags are thrown away rather than rendered. Switch it off under SELECT → Subtitles.
+- **The rest of the player** — switch between a file's **audio tracks** (SELECT → Audio track; the
+  choice carries over to the next episode), **volume up to 200%** for quiet sources, full CPU
+  speed and a screen that stays awake while a film plays.
 - **Music** — MP3 on the Media Engine, ID3 tags, a "My Music" pivot (songs / albums / artists /
-  new), a now-playing screen with cover art *or* a little spectrum that dances at you, and a queue.
-- **Photos** — you look at pictures. Groundbreaking stuff.
+  genres / playlists / new), a now-playing screen with cover art *or* a little spectrum that
+  dances at you, and a queue. **Playlists** are your `.m3u` / `.m3u8` files under `MUSIC`,
+  `PSP/MUSIC` or `PLAYLIST`, matched to songs by file name so a playlist written on a PC still
+  works. □ on a song adds it to the **Portable Playlist**; □ inside it empties it. **Crossfade**
+  (Now Playing → △ to the settings view) blends the last 5 seconds of a song into the next, with a
+  second decoder and an equal-power curve; the queue keeps moving on every screen, not only on Now
+  Playing. Cover art is drawn at full resolution (272×272) and tints the Now Playing background.
+- **Windows Media Player 8's visualizations** — all seven collections with WMP 8's own preset
+  names (Ambience, Bars and Waves, Battery, Musical Colors, Particle, Plenoptic, Spikes: 75 in all,
+  "sepiaswirl" and "dance of the freaky circles" included) as a full-screen Now Playing view. The
+  effects are Neptune's own code (`src/wmpvis.c`), matched by eye against the real WMP 8 ones
+  (run locally from an XP disc and fed the same music); nothing of Microsoft's is used. They
+  are painted by the CPU, so `tools/vistest.c` can render every one of them on a PC. Switching
+  fades across in 0.4 s.
+- **My TV** — recorded shows from `ms0:/TV`, browsed by series like My Videos.
+- **Photos** — full-resolution pictures, PMC's info band (name, "3 of 25") with the song that is
+  playing along the bottom, and a **slide show** ("play slide show" at the top of the list) with
+  PMC's own settings: shuffle, 3–30 seconds per picture, show music. △ cycles info / picture only /
+  slide-show settings.
 - **Settings** — every single row does something real. No decorative toggles that lie about their
-  purpose: a 3-band **equalizer** (flat / bass / treble), screen **brightness**, **visualizer**
-  on/off, **12/24-hour** clock, duplicate-hiding, restore-defaults, and an about box.
+  purpose: a 3-band **equalizer** with ten presets (flat, bass, treble and PMC's acoustic,
+  classical, electronic, hip hop, jazz, pop, rock), screen **brightness**, **visualizer** on/off,
+  **12/24-hour** clock, duplicate-hiding, the **theme**, **backlight** always-on, **auto power
+  off**, **About contents** (what is on the stick and how full it is), restore-defaults (it asks
+  first), and an about box.
+- **The Portable Media Center theme pack (optional)** — Neptune draws its own PMC-style look out
+  of the box. If `ms0:/nmc_pmc.pak` is on the stick, it uses the real thing instead: PMC's
+  background, startup picture and chime, Segoe Light, selection bars, status icons and click
+  sounds. The pack is built on your own PC from Portable Media Center firmware you download
+  yourself (`python tools/pmc_pack.py <extracted firmware> nmc_pmc.pak`); none of Microsoft's
+  files are in this repository or in a release. Settings → Theme switches it off.
+- **PMC layouts** — by default the screens are Portable Media Center's own layout (the positions
+  and sizes in its theme tables, PMC's order with "my tv" first, PMC's fonts with the theme pack)
+  at 272/240 scale, reflowed to fill the 16:9 screen the way PMC's own ports adapted to other
+  screens: sizes stay, left-anchored elements stay, right-anchored ones follow the right edge,
+  bands and lists stretch. Now Playing, the video bar, the picture viewer, About, About Contents
+  and the yes/no boxes follow PMC's own screens too. Settings → Layout switches between **PMC
+  16:9** and **classic** (Neptune's original wide screens).
 - **Reads Japanese** — fansub filenames render properly (firmware PGF fonts via intraFont),
   because the card is 90% anime with names longer than most legal documents.
 - **The roast** — try to open a reaction / unboxing / "TOP 10 GONE WRONG" video and it declines,
@@ -91,6 +133,12 @@ image *is* the toolchain:
 docker run --rm -v "$PWD:/src" -w /src pspdev/pspdev make
 ```
 
+Or, with a pspdev toolchain installed in WSL / Linux and no Docker:
+
+```sh
+bash tools/build-wsl.sh
+```
+
 Out pops `EBOOT.PBP`. If the linker mutters `psp-fixup-imports: stubs out of order`, ignore it —
 it's been muttering that since the beginning and the binary runs anyway. Some warnings are just
 vibes.
@@ -106,8 +154,17 @@ vibes.
 | Video | ◄ / ► | previous / next chapter (if the file has any) |
 | Video | △ | scene selection (thumbnail grid) |
 | Video | □ | chapter list |
-| Video | SELECT | show / hide the controls legend |
+| Video | SELECT | options menu: repeat, auto-next, screen, brightness, volume, subtitles, audio track, A-B repeat, go to time, info, controls |
+| Video | ▲ / ▼ | volume (past 100% is a boost, shown amber) |
 | Video | O | stop, walk away |
+| Music | □ | add the song to the Portable Playlist (inside it: empty it) |
+| Music | △ | shuffle on / off (classic layout) |
+| Now Playing | △ | next PMC view: song / big album / track list / settings (shuffle, repeat, equalizer, crossfade) / simple / visualization |
+| Visualization | ▲ / ▼ | previous / next visualization |
+| Visualization | SELECT | first visualization of the next collection |
+| Pictures | ◄ / ► | previous / next picture |
+| Pictures | X or START | slide show play / pause |
+| Pictures | △ | info band / picture only / slide-show settings |
 | Settings | X | cycle / toggle the selected row |
 
 ## How the video actually works (it shouldn't)
@@ -149,6 +206,13 @@ Standing on the shoulders of people who mapped the swamp first:
   `audiocodec` sources are where the AAC init secret was hiding.
 - [**PPSSPP**](https://github.com/hrydgard/ppsspp) and [**JPCSP**](https://github.com/jpcsp/jpcsp)
   — emulator HLE sources that documented the `sceMpeg` buffer ABI so I didn't have to guess (much).
+
+- [**PMPlayer Advance**](https://github.com/DavisDev/pmplayer-advance) (jonny, cooleyes) — played
+  MP4 on the PSP's hardware decoder years before this did, by a more direct route. Read as a
+  reference for where Neptune's decoder goes next; none of its GPL code is used here.
+- **Microsoft's Portable Media Center** — since 1.85 the palette and gradients are measured from
+  a real device's theme instead of guessed from photos. The numbers are used; none of its
+  artwork, fonts or sounds are included.
 
 No third-party code is vendored here; those are linked from the pspdev image or used only as
 reference.

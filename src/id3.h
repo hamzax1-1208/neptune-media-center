@@ -22,6 +22,7 @@ typedef struct {
     unsigned short title[KI_TAG_TITLE];
     unsigned short artist[KI_TAG_SHORT];
     unsigned short album[KI_TAG_SHORT];
+    unsigned short genre[KI_TAG_SHORT];   /* TCON, with "(17)"-style references spelled out */
     int  track;      /* from TRCK, which is a STRING like "3/12" — 0 if absent */
     int  have;       /* 0 = untagged or unreadable; fall back to the filename */
 } KiTags;

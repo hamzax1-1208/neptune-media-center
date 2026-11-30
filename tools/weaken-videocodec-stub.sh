@@ -16,7 +16,9 @@ set -e
 ELF="${1:?usage: weaken-videocodec-stub.sh <elf>}"
 
 # The lazily-loaded modules whose stubs must be deferred. Absent ones are skipped.
-MODS="sceMpeg sceMpegbase sceVideocodec sceAudiocodec sceMp3"
+# KUBridge (KI_DIRECT test builds only) is the custom firmware's own library: present on ARK/PRO/ME,
+# absent anywhere else, so it must not be able to stop the EBOOT loading either.
+MODS="sceMpeg sceMpegbase sceVideocodec sceAudiocodec sceMp3 KUBridge"
 
 info=$(psp-readelf -S "$ELF")
 read so ss < <(echo "$info" | awk '/ \.lib\.stub /{
